@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>20for7 Player</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  *{font-family:'Inter',sans-serif}
+  body{background:#0a0a0f;color:#fff;min-height:100vh}
+  .glass{background:rgba(255,255,255,0.06);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,0.08)}
+  input[type=range]{-webkit-appearance:none;height:4px;background:rgba(255,255,255,0.15);border-radius:2px;outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:#fff;cursor:pointer}
+  .track-active{background:rgba(255,255,255,0.1)!important;border-color:rgba(255,255,255,0.2)!important}
+</style>
+</head>
+<body class="flex items-center justify-center p-4 md:p-8">
+<div class="w-full max-w-5xl grid md:grid-cols-[380px_1fr] gap-6">
+  <!-- Cover + Player -->
+  <div class="glass rounded-[24px] p-6">
+    <div class="relative aspect-square rounded-[16px] overflow-hidden bg-[#14141c] mb-6">
+      <img id="coverImg" class="w-full h-full object-cover hidden" alt="Cover">
+      <div id="coverFallback" class="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-violet-600 via-indigo-600 to-fuchsia-600">
+        <div class="text-center p-6">
+          <div class="text-5xl mb-3">♪</div>
+          <div id="projectName" class="text-xl font-bold">20for7</div>
+        </div>
+      </div>
+    </div>
+    <h1 id="albumTitle" class="text-2xl font-bold leading-tight mb-1">Loading...</h1>
+    <p id="trackCount" class="text-white/50 text-sm mb-6">0 tracks</p>
+    
+    <div class="flex items-center gap-4 mb-5">
+      <button id="prevBtn" class="w-10 h-10 rounded-full glass flex items-center justify-center hover:bg-white/10">⏮</button>
+      <button id="playBtn" class="w-14 h-14 rounded-full bg-white text-black flex items-center justify-center text-xl font-bold hover:scale-105 transition">▶</button>
+      <button id="nextBtn" class="w-10 h-10 rounded-full glass flex items-center justify-center hover:bg-white/10">⏭</button>
+      <div class="ml-auto text-xs text-white/40" id="timeDisplay">0:00 / 0:00</div>
+    </div>
+    
+    <input id="progress" type="range" min="0" max="100" value="0" class="w-full mb-4">
+    <div class="flex items-center gap-3">
+      <span class="text-xs text-white/40">🔊</span>
+      <input id="volume" type="range" min="0" max="100" value="80" class="flex-1">
+    </div>
+
+    <div class="mt-6 pt-6 border-t border-white/10 flex gap-2">
+      <button id="shareBtn" class="flex-1 py-2.5 rounded-full glass text-sm font-medium hover:bg-white/10">Share Track</button>
+      <button id="copyLinkBtn" class="flex-1 py-2.5 rounded-full bg-white text-black text-sm font-medium">Copy Link</button>
+    </div>
+    <div id="shareToast" class="hidden mt-3 text-xs text-center py-2 rounded-full bg-emerald-500/20 text-emerald-300">Link copied!</div>
+  </div>
+
+  <!-- Track List -->
+  <div class="glass rounded-[24px] p-6 flex flex-col">
+    <div class="flex items-center justify-between mb-5">
+      <h2 class="font-semibold">Tracks</h2>
+      <div id="statusBadge" class="text-[10px] tracking-widest uppercase px-2.5 py-1 rounded-full bg-white/10">Loading</div>
+    </div>
+    <div id="trackList" class="space-y-2 overflow-auto flex-1 -mr-2 pr-2" style="max-height:520px"></div>
+    <div id="errorBox" class="hidden mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-sm text-amber-200"></div>
+  </div>
+</div>
+
+<audio id="audio" preload="metadata"></audio>
+
+<script>
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+const coverImg = $('coverImg');
+const coverFallback = $('coverFallback');
+const projectNameEl = $('projectName');
+const albumTitleEl = $('albumTitle');
+const trackCountEl = $('trackCount');
+const trackListEl = $('trackList');
+const progress = $('progress');
+const volume = $('volume');
+const timeDisplay = $('timeDisplay');
+const statusBadge = $('statusBadge');
+const errorBox = $('errorBox');
+
+let tracks = [];
+let current = 0;
+let isPlaying = false;
+
+// Project name from URL
+const pathParts = window.location.pathname.split('/').filter(Boolean);
+const folderName = pathParts[pathParts.length-1] || pathParts[pathParts.length-2] || '20for7 Project';
+const prettyName = decodeURIComponent(folderName).replace(/-/g,' ').replace(/\b\w/g,l=>l.toUpperCase());
+projectNameEl.textContent = prettyName;
+albumTitleEl.textContent = prettyName;
+document.title = prettyName + ' - 20for7';
+
+// Try covers
+const coverCandidates = ['cover.jpg','cover.jpeg','cover.png','Cover.jpg','Cover.png','folder.jpg','artwork.jpg','artwork.png'];
+let coverIdx=0;
+function tryNextCover(){
+  if(coverIdx>=coverCandidates.length) return;
+  const img = new Image();
+  img.onload = ()=>{ coverImg.src = img.src; coverImg.classList.remove('hidden'); coverFallback.classList.add('hidden'); };
+  img.onerror = ()=>{ coverIdx++; tryNextCover(); };
+  img.src = './' + coverCandidates[coverIdx] + '?v=' + Date.now();
+}
+tryNextCover();
+
+// Load tracks
+async function loadTracks(){
+  try{
+    const res = await fetch('./tracks.json?v='+Date.now());
+    if(!res.ok) throw new Error('No tracks.json');
+    const data = await res.json();
+    if(!Array.isArray(data) || data.length===0) throw new Error('tracks.json empty');
+    // normalize
+    tracks = data.map(t=> typeof t==='string' ? {title:t,file:t} : {title:t.title||t.file, file:t.file});
+    renderTracks();
+    statusBadge.textContent = tracks.length + ' tracks';
+    statusBadge.className = 'text-[10px] tracking-widest uppercase px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300';
+    trackCountEl.textContent = tracks.length + ' tracks';
+    loadTrack(0,false);
+    // check ?track param
+    const params = new URLSearchParams(window.location.search);
+    const q = parseInt(params.get('track'));
+    if(!isNaN(q) && q>=0 && q<tracks.length){ loadTrack(q,false); }
+  }catch(e){
+    statusBadge.textContent = 'Setup needed';
+    statusBadge.className = 'text-[10px] tracking-widest uppercase px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300';
+    errorBox.classList.remove('hidden');
+    errorBox.innerHTML = `<b>No tracks.json found.</b><br><br>This folder needs a tracks.json file. Double-click <code>make-tracks.bat</code> in this folder to create it.<br><br>If you already did, make sure tracks.json is uploaded to GitHub alongside your mp3s.<br><br><code style="background:rgba(0,0,0,0.3);padding:2px 6px;border-radius:4px">Error: ${e.message}</code>`;
+    albumTitleEl.textContent = prettyName;
+    trackCountEl.textContent = 'Run make-tracks.bat';
+  }
+}
+
+function renderTracks(){
+  trackListEl.innerHTML = '';
+  tracks.forEach((t,i)=>{
+    const row = document.createElement('button');
+    row.className = 'w-full text-left flex items-center gap-3 p-3 rounded-xl border border-transparent hover:bg-white/[0.06] transition group';
+    row.innerHTML = `<div class="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-xs group-hover:bg-white group-hover:text-black transition">${String(i+1).padStart(2,'0')}</div><div class="flex-1 min-w-0"><div class="text-sm font-medium truncate">${t.title}</div><div class="text-[11px] text-white/40 truncate">${t.file}</div></div><div class="text-xs text-white/20">▶</div>`;
+    row.onclick = ()=>{ loadTrack(i,true); };
+    row.id = 'track-'+i;
+    trackListEl.appendChild(row);
+  });
+}
+
+function loadTrack(i, autoplay){
+  if(i<0||i>=tracks.length) return;
+  current = i;
+  document.querySelectorAll('[id^="track-"]').forEach(el=>el.classList.remove('track-active'));
+  const el = $('track-'+i);
+  if(el) el.classList.add('track-active');
+  audio.src = './' + tracks[i].file;
+  albumTitleEl.textContent = prettyName;
+  // keep prettyName as album, but show current track in small?
+  trackCountEl.textContent = `Now: ${tracks[i].title} • ${tracks.length} tracks`;
+  if(autoplay){ play(); }
+  // update URL ?track=
+  const url = new URL(window.location);
+  url.searchParams.set('track', i);
+  window.history.replaceState({},'',url);
+}
+
+function play(){
+  audio.play().then(()=>{ isPlaying=true; $('playBtn').textContent='⏸'; }).catch(()=>{});
+}
+function pause(){
+  audio.pause(); isPlaying=false; $('playBtn').textContent='▶';
+}
+
+$('playBtn').onclick = ()=> isPlaying ? pause() : play();
+$('prevBtn').onclick = ()=>{ let n=current-1; if(n<0) n=tracks.length-1; loadTrack(n,true); };
+$('nextBtn').onclick = ()=>{ let n=current+1; if(n>=tracks.length) n=0; loadTrack(n,true); };
+
+audio.addEventListener('timeupdate', ()=>{
+  if(audio.duration){
+    progress.value = (audio.currentTime/audio.duration)*100;
+    const cur = fmt(audio.currentTime);
+    const dur = fmt(audio.duration);
+    timeDisplay.textContent = cur + ' / ' + dur;
+  }
+});
+audio.addEventListener('ended', ()=>{ $('nextBtn').click(); });
+progress.addEventListener('input', ()=>{
+  if(audio.duration){ audio.currentTime = (progress.value/100)*audio.duration; }
+});
+volume.addEventListener('input', ()=>{ audio.volume = volume.value/100; });
+function fmt(s){ const m=Math.floor(s/60); const sec=Math.floor(s%60).toString().padStart(2,'0'); return m+':'+sec; }
+
+$('shareBtn').onclick = ()=>{
+  const url = window.location.href;
+  navigator.clipboard.writeText(url).then(()=>{ showToast('Link to this track copied!'); });
+};
+$('copyLinkBtn').onclick = ()=>{
+  navigator.clipboard.writeText(window.location.origin + window.location.pathname).then(()=>{ showToast('Player link copied!'); });
+};
+function showToast(msg){
+  const t=$('shareToast'); t.textContent=msg; t.classList.remove('hidden'); setTimeout(()=>t.classList.add('hidden'),2500);
+}
+document.addEventListener('keydown', e=>{
+  if(e.code==='Space'){ e.preventDefault(); isPlaying?pause():play(); }
+  if(e.code==='ArrowRight'){ $('nextBtn').click(); }
+  if(e.code==='ArrowLeft'){ $('prevBtn').click(); }
+});
+
+loadTracks();
+</script>
+</body>
+</html>
